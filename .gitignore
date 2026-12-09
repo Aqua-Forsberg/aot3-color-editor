@@ -1,0 +1,5 @@
+AOT3ColorEditor.exe
+*.pdb
+*.user
+bin/
+obj/
