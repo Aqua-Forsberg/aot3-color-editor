@@ -1,33 +1,40 @@
 # AOT3 Color Editor
 
-A small, offline Windows tool for custom **hair/eyebrow** and **iris** colors in Attack on Titan 3 (A.O.T. 3). It edits one appearance save chunk (`00000021.bin`) and can unlock the full color range for hair by patching your own installed `data3.arc`.
+Choose custom hair, eyebrow and iris colors in **Attack on Titan 3** on Windows. The editor supports the **full Steam game (1.04.00)** and the **Steam demo**. Each save has 16 custom swatches shared by hair and eyebrows and 16 more for irises.
 
-This repository contains the complete source and build script. The compiled Windows release is distributed separately on Nexus Mods. No AOT3 game assets or personal saves are included.
+[Download AOT3 Color Editor 1.1.0 for Windows](https://github.com/Aqua-Forsberg/aot3-color-editor/releases/download/v1.1.0/AOT3-Color-Editor-1.1.0.zip)
 
-## Use
+## Set a custom color
 
-1. Save your character and **fully exit AOT3**.
-2. Download the compiled release from Nexus Mods, or build this source with `build.cmd`, then run `AOT3ColorEditor.exe`.
-3. Check the `AOT3.exe` path and browse to the `00000021.bin` in the save slot you use. The tool tries to find a save automatically. A typical path is `%LOCALAPPDATA%\KoeiTecmo\AOT3\<Steam ID>\SAVEDATA1\00000021.bin`.
-4. Click **Load save and palettes**.
-5. To select vivid hair colors, click **Unlock full hair colors** once. If Windows denies writing to the Steam game folder, run the editor as administrator for this one step. Restart the game afterward.
-6. Choose **Hair / eyebrows** or **Irises**, select a custom swatch (1–16), enter `#RRGGBB` or `#RRGGBBFF`, and click **Set selected swatch**.
-7. Launch AOT3, select that custom swatch in character customization, and save your character.
+1. Save your character, close both editions and let Steam Cloud finish syncing. Keep a copy of the save folder.
+2. Extract the ZIP anywhere convenient and run `AOT3ColorEditor.exe`. The editor runs on its own with .NET Framework 4.x.
+3. Choose **Full game** or **Steam demo**. Check the detected game and save paths, especially if you use several save slots. Use **Browse** to change either path, then click **Load save and palettes**.
+4. For hair colors beyond the original warm range, click **Unlock full hair colors** once per installation. Check the archive path before confirming. Iris colors work with the original palette.
+5. Choose **Hair / eyebrows** or **Irises** and select a numbered swatch. Pick an empty slot to keep existing colors.
+6. Enter a color in `#RRGGBB` or `#RRGGBBFF` format, such as `#314A7D`. Click **Set selected swatch**. The editor shows the closest color the game can store.
+7. Launch the same edition, select that numbered swatch in character customization and save the character. The hair picker background may still show the warm gradient.
 
-For the same blue used in the original test, enter **`#314A7DFF`**. The hair and iris pickers can encode this exact RGB value. Other hex colors may be rounded to the closest available picker color; the tool reports the actual result.
+To share a demo character, save the finished look in the demo before exporting the player or preset with Preset Exchange.
 
-The hair picker image may still *look* like the original warm gradient after the archive patch. The selectable colors are full spectrum, as verified in game. The preset color row is unchanged. Hair custom colors also affect eyebrows.
+## Switching editions and updating the game
 
-## Backups and scope
+The editor searches Steam libraries for the selected edition. Switching editions clears the loaded files. Each installation uses its own `asset\archive\data3.arc` for the hair palette.
 
-- Every edit creates a verified backup in `%LOCALAPPDATA%\AOT3ColorEditor\Backups` before replacing a file.
-- The save button changes only the chosen custom swatch in the chosen appearance chunk. It does not choose that swatch for your character; select it in game.
-- The hair unlock button copies one encrypted full-spectrum BMP entry over the encrypted hair BMP entry within your own `data3.arc`. It leaves the rest of the archive intact. This repository contains **no game archive, save, BMP, or executable from AOT3**.
-- Restore a backup by copying its file over the corresponding original while AOT3 is closed.
-- This build was tested against AOT3.exe SHA-256 `7025ED923EE5561D4102F3BCB33739039347076D05E8F7625DA41D4D374FEE13`. It validates archive entries, palette pixels, save structure, and a cipher round-trip before writing. A game update may require a new version of this editor.
+| Edition | Executable | Typical appearance file |
+| --- | --- | --- |
+| Full game | `AOT3.exe` | `%LOCALAPPDATA%\KoeiTecmo\AOT3\<Steam ID>\SAVEDATA1\00000021.bin` |
+| Steam demo | `AOT3_Demo.exe` | `%LOCALAPPDATA%\KoeiTecmo\AOT3_Demo\AUTOSAVE\00000021.bin` |
 
-## Build and source
+Steam updates and file verification can restore the original hair palette. Click **Load save and palettes** to check its status. If it says **Full hair colors locked**, use **Unlock full hair colors** again for that edition.
 
-The full source is `AOT3ColorEditor.cs`. It uses .NET Framework 4.x libraries already present on supported Windows systems; no Python or Cheat Engine is needed. To rebuild with the .NET Framework C# compiler, run `build.cmd` from the extracted folder.
+## Backups and recovery
 
-This program is distributed under GPL-3.0-or-later; see `LICENSE-GPL-3.0.txt`. The AOT3 save cipher format was documented by [Universal Save Editor](https://github.com/Lucasifium/universal-save-editor) (GPL-3.0). Archive layout research used [AOT3 Russian Localization](https://github.com/Santaniel0/aot3-ru-localization) (MIT); see `LICENSE-aot3-ru-MIT.txt`.
+**Set selected swatch** edits one swatch in `00000021.bin`. **Unlock full hair colors** replaces the hair palette entry in `data3.arc`. The editor checks for file changes before writing and creates a verified backup in `%LOCALAPPDATA%\AOT3ColorEditor\Backups` for each edit.
+
+To undo a change, close both editions and find the backup made just before the edit. Match the timestamp, edition (`full-` or `demo-`) and save slot. Copy the backup to the original folder and rename it to `00000021.bin` for a save or `data3.arc` for a palette. Restoring a file also rolls back later changes to that file. Use an archive backup from the same game version.
+
+## Build and credits
+
+Run `build.cmd` to compile `AOT3ColorEditor.cs` with the .NET Framework C# compiler.
+
+AOT3 Color Editor is licensed under [GPL-3.0-or-later](LICENSE-GPL-3.0.txt). [Universal Save Editor](https://github.com/Lucasifium/universal-save-editor) (GPL-3.0) documented the AOT3 save format. Archive layout research comes from [AOT3 Russian Localization](https://github.com/Santaniel0/aot3-ru-localization) under the [MIT license](LICENSE-aot3-ru-MIT.txt).

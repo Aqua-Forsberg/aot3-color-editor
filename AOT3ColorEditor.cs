@@ -12,6 +12,11 @@ using System.Text;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
+[assembly: System.Reflection.AssemblyTitle("AOT3 Color Editor")]
+[assembly: System.Reflection.AssemblyProduct("AOT3 Color Editor")]
+[assembly: System.Reflection.AssemblyVersion("1.1.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.1.0.0")]
+
 namespace AOT3ColorEditor
 {
     static class Program
@@ -46,24 +51,126 @@ namespace AOT3ColorEditor
         public static void Require(bool condition, string message) { if (!condition) throw new InvalidDataException(message); }
     }
 
+    static class Editions
+    {
+        public const string Chunk = "00000021.bin";
+        public static string Folder(bool demo) { return demo ? "AOT3_Demo" : "AOT3"; }
+        public static string Title(bool demo) { return demo ? "Steam demo" : "Full game"; }
+        public static bool IsDemo(string path)
+        {
+            string name = Path.GetFileName(path);
+            if (String.Equals(name, "AOT3_Demo.exe", StringComparison.OrdinalIgnoreCase)) return true;
+            Bytes.Require(String.Equals(name, "AOT3.exe", StringComparison.OrdinalIgnoreCase),
+                "Choose AOT3.exe or AOT3_Demo.exe.");
+            return false;
+        }
+        public static bool CheckPair(string exe, string save, bool demo)
+        {
+            Bytes.Require(IsDemo(exe) == demo, "The selected executable belongs to the other edition.");
+            Bytes.Require(String.Equals(Path.GetFileName(save), Chunk, StringComparison.OrdinalIgnoreCase),
+                "Choose the 00000021.bin file in the save folder.");
+            // Copied slots outside the usual game directories can be selected manually.
+            DirectoryInfo slot = new FileInfo(save).Directory;
+            for (DirectoryInfo d = slot; d != null; d = d.Parent)
+            {
+                if (d.Name.Equals(Folder(!demo), StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("This save belongs to the other edition. Choose the matching save.");
+                if (d.Name.Equals(Folder(demo), StringComparison.OrdinalIgnoreCase)) return true;
+            }
+            return false;
+        }
+        static IEnumerable<string> SteamLibraries()
+        {
+            var roots = new List<string>();
+            try
+            {
+                string path = Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Software\Valve\Steam", "SteamPath", null) as string;
+                if (!String.IsNullOrEmpty(path)) roots.Add(path);
+            }
+            catch (System.Security.SecurityException) { }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            roots.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Steam"));
+            foreach (string root in roots.Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                yield return root;
+                string[] lines;
+                try { lines = File.ReadAllLines(Path.Combine(root, "steamapps", "libraryfolders.vdf")); }
+                catch (IOException) { continue; }
+                catch (UnauthorizedAccessException) { continue; }
+                foreach (string line in lines)
+                {
+                    string[] parts = line.Split('"');
+                    if (parts.Length < 5 || parts[1] != "path") continue;
+                    string library = parts[3].Replace(@"\\", @"\");
+                    if (Path.IsPathRooted(library)) yield return library;
+                }
+            }
+        }
+        public static string FindExe(bool demo)
+        {
+            string name = Folder(demo);
+            var dirs = new List<string> { AppDomain.CurrentDomain.BaseDirectory };
+            dirs.AddRange(SteamLibraries().Select(root => Path.Combine(root, "steamapps", "common", name)));
+            return dirs.Select(dir => Path.Combine(dir, name + ".exe")).FirstOrDefault(File.Exists) ?? "";
+        }
+        public static string FindSave(bool demo, string local)
+        {
+            string root = Path.Combine(local, "KoeiTecmo", Folder(demo));
+            if (!Directory.Exists(root)) return "";
+            try
+            {
+                var profiles = Directory.GetDirectories(root).Where(dir =>
+                    Path.GetFileName(dir).All(c => c >= '0' && c <= '9')).ToList();
+                if (demo) profiles.Insert(0, root);
+                var choices = profiles.SelectMany(dir => Directory.GetDirectories(dir))
+                    .Where(dir => {
+                        string name = Path.GetFileName(dir).ToUpperInvariant();
+                        return name == "AUTOSAVE" || (!demo && name.StartsWith("SAVEDATA") &&
+                            name.Substring(8).All(c => c >= '0' && c <= '9'));
+                    }).Select(dir => Path.Combine(dir, Chunk)).Where(File.Exists)
+                    .OrderBy(path => {
+                        string slot = Path.GetFileName(Path.GetDirectoryName(path)).ToUpperInvariant();
+                        return slot == "SAVEDATA1" ? 0 : slot == "AUTOSAVE" ? 2 : 1;
+                    }).ThenByDescending(File.GetLastWriteTimeUtc);
+                return choices.FirstOrDefault() ?? "";
+            }
+            catch (IOException) { return ""; }
+            catch (UnauthorizedAccessException) { return ""; }
+        }
+    }
+
     sealed class GameKeys
     {
         public byte[] SaveKey, SaveIv, SaveTail, ArcKey, ArcIv;
         public GameKeys(string exePath)
         {
             byte[] exe = File.ReadAllBytes(exePath);
-            Bytes.Require(exe.Length > 0x3F2B414, "Unsupported AOT3.exe size.");
-            SaveKey = Bytes.Slice(exe, 0x3642738, 32);
-            SaveIv = Bytes.Slice(exe, 0x362E440, 256 * 16);
-            SaveTail = Bytes.Slice(exe, 0x362E310, 19 * 16);
-            byte[] rawArcKey = Bytes.Slice(exe, 0x3F2B3F4, 32);
+            // Steam 1.04.00 moved the save and archive tables independently.
+            // The demo and the preceding full release keep their original layouts.
+            bool demo = Editions.IsDemo(exePath);
+            bool legacy = !demo && Bytes.Sha(exe) ==
+                "7025ED923EE5561D4102F3BCB33739039347076D05E8F7625DA41D4D374FEE13";
+            int table = 0x362E310, saveOffset = 0x3642738, archiveOffset = 0x3F2B3F4;
+            if (demo)
+            {
+                table -= 0x2CE0; saveOffset -= 0x120D0; archiveOffset -= 0x17260;
+            }
+            else if (!legacy)
+            {
+                table += 0x400; saveOffset += 0x400; archiveOffset -= 0x46A0;
+            }
+            SaveTail = Bytes.Slice(exe, table, 19 * 16);
+            SaveIv = Bytes.Slice(exe, table + SaveTail.Length, 256 * 16);
+            SaveKey = Bytes.Slice(exe, saveOffset, 32);
+            byte[] rawArcKey = Bytes.Slice(exe, archiveOffset, 32);
+            Bytes.Require(Bytes.Sha(SaveTail.Concat(SaveIv).Concat(SaveKey).Concat(rawArcKey).ToArray()) ==
+                "BAE275DDE8ECCA414EBD3F9B1D8AFC68DF2EB3035E0EEC293AAB4BEDFDC1092A",
+                "Unrecognized " + Editions.Title(demo) + " build. Check the game version and executable.");
             ArcKey = new byte[32];
             for (int i = 0; i < 32; i += 4)
                 for (int j = 0; j < 4; j++) ArcKey[i + j] = rawArcKey[i + 3 - j];
-            ArcIv = Bytes.Slice(exe, 0x362E660, 16);
-            // These are short version guards; later validation checks decrypted save and BMPs.
-            Bytes.Require(SaveIv[0] == 0xE1 && SaveIv[1] == 0xC1 && SaveTail[0] == 0x30,
-                "Unsupported AOT3.exe tables. This tool is for the tested PC build.");
+            ArcIv = Iv(0x22);
         }
         public byte[] Iv(int index) { return Bytes.Slice(SaveIv, index * 16, 16); }
     }
@@ -100,6 +207,7 @@ namespace AOT3ColorEditor
         readonly GameKeys keys;
         readonly JavaScriptSerializer json = new JavaScriptSerializer();
         readonly byte[] original;
+        public string OriginalHash { get { return Bytes.Sha(original); } }
         readonly int capacity;
         public readonly object[] Root;
         public SaveDocument(string path, GameKeys gameKeys)
@@ -118,16 +226,25 @@ namespace AOT3ColorEditor
             Bytes.Require(top != null && top.ContainsKey(iris ? IrisKey : HairKey), "Missing hair or iris swatches.");
             object[] source = top[iris ? IrisKey : HairKey] as object[];
             Bytes.Require(source != null, "Unexpected swatch list.");
-            return source.Select(x => x as Dictionary<string, object>).ToArray();
+            var slots = source.Select(x => x as Dictionary<string, object>).ToArray();
+            Bytes.Require(slots.All(s => s != null && s.ContainsKey("isSetColor") &&
+                s.ContainsKey("pickerPosX") && s.ContainsKey("pickerPosY") && s.ContainsKey("brightness")),
+                "The save uses an unsupported swatch format.");
+            return slots;
         }
         public byte[] WithColor(bool iris, int slot, Match match)
         {
             Bytes.Require(slot >= 0 && slot < 16, "Swatch slot must be 1 through 16.");
-            Dictionary<string, object> s = Swatches(iris)[slot];
-            s["pickerPosX"] = match.X; s["pickerPosY"] = match.Y;
-            s["brightness"] = match.Brightness; s["isSetColor"] = true;
-            byte[] plain = Encoding.UTF8.GetBytes(json.Serialize(Root));
-            return Encrypt(plain);
+            // Stage the changed slot separately so a failed write leaves the loaded save intact.
+            var top = (Dictionary<string, object>)Root[0];
+            var slots = (object[])top[iris ? IrisKey : HairKey];
+            var current = (Dictionary<string, object>)slots[slot];
+            var edited = new Dictionary<string, object>(current);
+            edited["pickerPosX"] = match.X; edited["pickerPosY"] = match.Y;
+            edited["brightness"] = match.Brightness; edited["isSetColor"] = true;
+            slots[slot] = edited;
+            try { return Encrypt(Encoding.UTF8.GetBytes(json.Serialize(Root))); }
+            finally { slots[slot] = current; }
         }
         byte[] Decrypt(byte[] blob)
         {
@@ -169,6 +286,7 @@ namespace AOT3ColorEditor
         const ulong HairHash = 0x2631AED26A88A9ADUL;
         const ulong IrisHash = 0x8DB1973EE313043BUL;
         readonly GameKeys keys; readonly byte[] arc;
+        public string OriginalHash { get { return Bytes.Sha(arc); } }
         readonly Dictionary<ulong, Tuple<int, int>> entries = new Dictionary<ulong, Tuple<int, int>>();
         readonly Bitmap hair, iris, full;
         public bool HairUnlocked { get { return Bytes.Equal(Encrypted(FullHash), Encrypted(HairHash)); } }
@@ -178,14 +296,16 @@ namespace AOT3ColorEditor
             Bytes.Require(arc.Length > 24 && BitConverter.ToUInt32(arc, 0) == 0x9186A482 && BitConverter.ToUInt32(arc, 4) == 1,
                 "Unsupported data3.arc format.");
             long start = BitConverter.ToInt64(arc, 8); int stride = BitConverter.ToInt32(arc, 16); int count = BitConverter.ToInt32(arc, 20);
-            Bytes.Require(start >= 24 && stride == 32 && count > 0 && count < 100000 && start + (long)stride * count <= arc.Length,
+            Bytes.Require(start >= 24 && stride == 32 && count > 0 && count < 100000 && start <= arc.Length - (long)stride * count,
                 "Invalid archive index.");
             for (int i = 0; i < count; i++)
             {
                 int p = (int)(start + (long)i * stride); ulong hash = BitConverter.ToUInt64(arc, p);
                 if (hash != FullHash && hash != HairHash && hash != IrisHash) continue;
                 long size = BitConverter.ToInt64(arc, p + 16), offset = BitConverter.ToInt64(arc, p + 24);
-                Bytes.Require(size == 786486 && offset >= 0 && offset + size <= arc.Length, "Unexpected color BMP entry.");
+                Bytes.Require(size == 786486 && offset >= start + (long)stride * count && offset <= arc.Length - size,
+                    "Unexpected color BMP entry.");
+                Bytes.Require(!entries.Values.Any(e => Math.Abs(offset - e.Item1) < size), "Overlapping color BMP entries.");
                 Bytes.Require(!entries.ContainsKey(hash), "Duplicate color BMP entry.");
                 entries.Add(hash, Tuple.Create((int)offset, (int)size));
             }
@@ -280,31 +400,47 @@ namespace AOT3ColorEditor
 
     static class SafeWrite
     {
-        public static string Install(string originalPath, byte[] replacement, string label)
+        public static string Install(string originalPath, byte[] replacement, string label, string expectedHash)
         {
-            byte[] original = File.ReadAllBytes(originalPath);
-            Bytes.Require(original.Length == replacement.Length, "Replacement size changed unexpectedly.");
             string backupDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "AOT3ColorEditor", "Backups");
+            return InstallWithBackup(originalPath, replacement, label, expectedHash, backupDir);
+        }
+        internal static string InstallWithBackup(string originalPath, byte[] replacement, string label,
+            string expectedHash, string backupDir)
+        {
+            byte[] original = File.ReadAllBytes(originalPath);
+            Bytes.Require(Bytes.Sha(original) == expectedHash, "File changed on disk. Load the save and palettes again.");
+            Bytes.Require(original.Length == replacement.Length, "Replacement size changed unexpectedly.");
             Directory.CreateDirectory(backupDir);
-            string backup = Path.Combine(backupDir, DateTime.Now.ToString("yyyyMMdd-HHmmss-fff") + "-" + label + "-" + Path.GetFileName(originalPath));
-            File.WriteAllBytes(backup, original);
-            Bytes.Require(Bytes.Sha(File.ReadAllBytes(backup)) == Bytes.Sha(original), "Backup verification failed.");
-            string temp = originalPath + ".aot3-color-editor.tmp";
+            string id = Guid.NewGuid().ToString("N");
+            string slot = Path.GetFileName(Path.GetDirectoryName(originalPath));
+            slot = Path.GetFileName(originalPath) == Editions.Chunk && slot.Length <= 20 &&
+                (slot.Equals("AUTOSAVE", StringComparison.OrdinalIgnoreCase) ||
+                 slot.StartsWith("SAVEDATA", StringComparison.OrdinalIgnoreCase)) ? "-" + slot : "";
+            string backup = Path.Combine(backupDir, DateTime.Now.ToString("yyyyMMdd-HHmmss-fff") + "-" + label +
+                slot + "-" + id.Substring(0, 8) + "-" + Path.GetFileName(originalPath));
+            using (var stream = new FileStream(backup, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                stream.Write(original, 0, original.Length);
+            Bytes.Require(Bytes.Sha(File.ReadAllBytes(backup)) == expectedHash, "Backup verification failed.");
+            string temp = originalPath + "." + id + ".tmp";
             try
             {
                 File.WriteAllBytes(temp, replacement);
                 Bytes.Require(Bytes.Sha(File.ReadAllBytes(temp)) == Bytes.Sha(replacement), "Staged file verification failed.");
+                Bytes.Require(Bytes.Sha(File.ReadAllBytes(originalPath)) == expectedHash,
+                    "File changed during the edit. Load the save and palettes again.");
                 File.Replace(temp, originalPath, null);
-                Bytes.Require(Bytes.Sha(File.ReadAllBytes(originalPath)) == Bytes.Sha(replacement), "Installed file verification failed.");
             }
-            catch
+            finally { if (File.Exists(temp)) File.Delete(temp); }
+            // A cloud sync or another editor may have raced the replacement.
+            // Keep the verified backup and leave any newer contents alone.
+            try
             {
-                if (File.Exists(temp)) File.Delete(temp);
-                if (File.Exists(originalPath) && Bytes.Sha(File.ReadAllBytes(originalPath)) != Bytes.Sha(original))
-                    File.Copy(backup, originalPath, true);
-                throw;
+                Bytes.Require(Bytes.Sha(File.ReadAllBytes(originalPath)) == Bytes.Sha(replacement),
+                    "The file changed again after saving.");
             }
+            catch (Exception ex) { throw new IOException("Could not verify the saved file. Backup: " + backup, ex); }
             return backup;
         }
     }
@@ -324,27 +460,38 @@ namespace AOT3ColorEditor
                     {
                         File.WriteAllBytes(tempArc, patched);
                         using (ArcPalette checkArc = new ArcPalette(tempArc, keys))
+                        {
                             Bytes.Require(checkArc.HairUnlocked, "Hair archive patch failed.");
+                            TestSwatches(savePath, keys, checkArc);
+                        }
                     }
                     finally { if (File.Exists(tempArc)) File.Delete(tempArc); }
                     return;
                 }
-                Color blue = Colors.Parse("#314A7DFF");
-                Match hair = Colors.Find(arc.Image(false), blue), iris = Colors.Find(arc.Image(true), blue);
-                Bytes.Require(hair.Error == 0 && iris.Error == 0 && hair.X == 188 && hair.Y == 29 && hair.Brightness == 125 &&
-                    iris.X == 112 && iris.Y == 29 && iris.Brightness == 125, "Exact blue mapping changed.");
+                TestSwatches(savePath, keys, arc);
+            }
+        }
+        static void TestSwatches(string savePath, GameKeys keys, ArcPalette arc)
+        {
+            Color blue = Colors.Parse("#314A7DFF");
+            foreach (bool isIris in new bool[] { false, true })
+            {
+                Match match = Colors.Find(arc.Image(isIris), blue);
+                Bytes.Require(match.Error == 0 && match.X == (isIris ? 112 : 188) && match.Y == 29 &&
+                    match.Brightness == 125, "Exact blue mapping changed.");
                 SaveDocument save = new SaveDocument(savePath, keys);
                 SaveDocument untouched = new SaveDocument(savePath, keys);
-                byte[] updated = save.WithColor(true, 3, iris);
+                byte[] updated = save.WithColor(isIris, 3, match);
                 string temp = Path.Combine(Path.GetTempPath(), "aot3-color-selftest-" + Guid.NewGuid().ToString("N") + ".bin");
                 try
                 {
                     File.WriteAllBytes(temp, updated);
                     SaveDocument check = new SaveDocument(temp, keys);
-                    Dictionary<string, object> s = check.Swatches(true)[3];
-                    Bytes.Require(Convert.ToInt32(s["pickerPosX"]) == 112 && Convert.ToInt32(s["pickerPosY"]) == 29 &&
+                    Dictionary<string, object> s = check.Swatches(isIris)[3];
+                    Bytes.Require(Convert.ToInt32(s["pickerPosX"]) == match.X && Convert.ToInt32(s["pickerPosY"]) == 29 &&
                         Convert.ToInt32(s["brightness"]) == 125 && Convert.ToBoolean(s["isSetColor"]), "Saved swatch mismatch.");
-                    foreach (KeyValuePair<string, object> field in untouched.Swatches(true)[3]) s[field.Key] = field.Value;
+                    s.Clear();
+                    foreach (KeyValuePair<string, object> field in untouched.Swatches(isIris)[3]) s[field.Key] = field.Value;
                     JavaScriptSerializer serializer = new JavaScriptSerializer { MaxJsonLength = 10000000 };
                     Bytes.Require(serializer.Serialize(check.Root) == serializer.Serialize(untouched.Root),
                         "Save edit changed fields outside the chosen swatch.");
@@ -358,35 +505,52 @@ namespace AOT3ColorEditor
     {
         TextBox exeBox, saveBox, hexBox; ComboBox category; ListBox swatchList; Panel preview; Label status;
         GameKeys keys; ArcPalette arc; SaveDocument save;
-        string ArcPath { get { return Path.Combine(Path.GetDirectoryName(exeBox.Text), "asset", "archive", "data3.arc"); } }
+        ComboBox edition;
+        Button unlock, set;
+        string loadedSave, loadedArc;
+        bool knownSaveFolder;
+        bool Demo { get { return edition.SelectedIndex == 2; } }
+        string EditionName { get { return Editions.Title(Demo); } }
+        string BackupLabel { get { return Demo ? "demo-" : "full-"; } }
         public EditorForm()
         {
-            Text = "AOT3 Color Editor"; ClientSize = new Size(770, 480); FormBorderStyle = FormBorderStyle.FixedDialog;
+            Text = "AOT3 Color Editor 1.1.0"; ClientSize = new Size(770, 530); FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false; StartPosition = FormStartPosition.CenterScreen;
             Font = new Font("Segoe UI", 9F);
-            AddLabel("AOT3.exe", 16, 18, 110);
-            exeBox = AddText(130, 15, 525, @"C:\Program Files (x86)\Steam\steamapps\common\AOT3\AOT3.exe");
-            AddButton("Browse", 665, 14, 88, delegate { BrowseExe(); });
-            AddLabel("Save appearance", 16, 58, 110);
-            saveBox = AddText(130, 55, 525, FindSave());
-            AddButton("Browse", 665, 54, 88, delegate { BrowseSave(); });
-            AddButton("Load save and palettes", 130, 94, 190, delegate { LoadFiles(); });
-            AddButton("Unlock full hair colors", 330, 94, 196, delegate { PatchHair(); });
-            AddLabel("Color", 16, 150, 100);
-            category = new ComboBox { Left = 130, Top = 146, Width = 160, DropDownStyle = ComboBoxStyle.DropDownList };
+            AddLabel("Edition", 16, 18, 110);
+            edition = new ComboBox { Left = 130, Top = 15, Width = 160, DropDownStyle = ComboBoxStyle.DropDownList };
+            edition.Items.AddRange(new[] { "Choose edition...", "Full game", "Steam demo" });
+            Controls.Add(edition);
+            AddLabel("Each edition uses its own save and hair palette.", 308, 18, 444);
+            AddLabel("Game executable", 16, 58, 110);
+            exeBox = AddText(130, 55, 525, "");
+            AddButton("Browse", 665, 52, 88, delegate { BrowseExe(); });
+            AddLabel("Appearance save", 16, 98, 110);
+            saveBox = AddText(130, 95, 525, "");
+            AddButton("Browse", 665, 92, 88, delegate { BrowseSave(); });
+            AddButton("Load save and palettes", 130, 134, 190, delegate { LoadFiles(); });
+            unlock = AddButton("Unlock full hair colors", 330, 134, 196, delegate { PatchHair(); });
+            AddLabel("Color", 16, 190, 100);
+            category = new ComboBox { Left = 130, Top = 186, Width = 160, DropDownStyle = ComboBoxStyle.DropDownList };
             category.Items.AddRange(new object[] { "Hair / eyebrows", "Irises" }); category.SelectedIndex = 0;
             category.SelectedIndexChanged += delegate { RefreshSwatches(); }; Controls.Add(category);
-            AddLabel("Custom swatches", 16, 192, 110);
-            swatchList = new ListBox { Left = 130, Top = 190, Width = 310, Height = 220, Font = new Font("Consolas", 10F) };
+            AddLabel("Custom swatches", 16, 232, 110);
+            swatchList = new ListBox { Left = 130, Top = 230, Width = 310, Height = 220, Font = new Font("Consolas", 10F) };
             swatchList.SelectedIndexChanged += delegate { SelectSwatch(); }; Controls.Add(swatchList);
-            AddLabel("Hex color", 470, 192, 90);
-            hexBox = AddText(555, 189, 145, "#314A7DFF");
-            preview = new Panel { Left = 707, Top = 189, Width = 46, Height = 26, BorderStyle = BorderStyle.FixedSingle,
+            AddLabel("Hex color", 470, 232, 82);
+            hexBox = AddText(555, 229, 145, "#314A7DFF");
+            preview = new Panel { Left = 707, Top = 229, Width = 46, Height = 26, BorderStyle = BorderStyle.FixedSingle,
                 BackColor = Color.FromArgb(49, 74, 125) }; Controls.Add(preview);
             hexBox.TextChanged += delegate { try { preview.BackColor = Colors.Parse(hexBox.Text); } catch { } };
-            AddButton("Set selected swatch", 470, 235, 230, delegate { SetColor(); });
-            AddLabel("Choose the swatch in game after editing, then save your character.", 470, 285, 280);
-            status = AddLabel("Load an appearance save to begin.", 16, 434, 738);
+            set = AddButton("Set selected swatch", 470, 275, 230, delegate { SetColor(); });
+            AddLabel("Choose the swatch in game after editing, then save your character.", 470, 325, 280);
+            status = AddLabel("", 16, 464, 738);
+            status.Height = 62;
+            exeBox.TextChanged += delegate { InvalidateFiles(); };
+            saveBox.TextChanged += delegate { InvalidateFiles(); };
+            edition.SelectedIndexChanged += delegate { SelectEdition(); };
+            bool full = File.Exists(Editions.FindExe(false)), demo = File.Exists(Editions.FindExe(true));
+            edition.SelectedIndex = full == demo ? 0 : (demo ? 2 : 1);
         }
         Label AddLabel(string text, int x, int y, int width)
         {
@@ -402,25 +566,32 @@ namespace AOT3ColorEditor
             Button b = new Button { Text = text, Left = x, Top = y, Width = width, Height = 30 };
             b.Click += click; Controls.Add(b); return b;
         }
-        static string FindSave()
+        void InvalidateFiles()
         {
-            string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "KoeiTecmo", "AOT3");
-            try
-            {
-                if (Directory.Exists(root))
-                {
-                    string[] paths = Directory.GetFiles(root, "00000021.bin", SearchOption.AllDirectories);
-                    string manual = paths.FirstOrDefault(x => Path.GetFileName(Path.GetDirectoryName(x)).StartsWith("SAVEDATA", StringComparison.OrdinalIgnoreCase));
-                    return manual ?? paths.FirstOrDefault() ?? "";
-                }
-            }
-            catch { }
-            return "";
+            if (arc != null) arc.Dispose();
+            arc = null; keys = null; save = null; loadedSave = null; loadedArc = null;
+            swatchList.Items.Clear();
+            unlock.Enabled = set.Enabled = false;
+            status.Text = edition.SelectedIndex <= 0 ? "Choose Full game or Steam demo to find its files." :
+                EditionName + " selected. Check both paths and choose Load save and palettes.";
+        }
+        void SelectEdition()
+        {
+            InvalidateFiles();
+            if (edition.SelectedIndex <= 0) { exeBox.Clear(); saveBox.Clear(); return; }
+            exeBox.Text = Editions.FindExe(Demo);
+            saveBox.Text = Editions.FindSave(Demo, Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+            if (exeBox.Text.Length == 0) status.Text = "Browse to " + Editions.Folder(Demo) + ".exe after installation.";
+            else if (saveBox.Text.Length == 0) status.Text = "Save a character in " + EditionName + " first, or browse to 00000021.bin.";
         }
         void BrowseExe()
         {
-            using (OpenFileDialog d = new OpenFileDialog { Filter = "AOT3 executable|AOT3.exe", FileName = "AOT3.exe" })
-                if (d.ShowDialog(this) == DialogResult.OK) exeBox.Text = d.FileName;
+            using (OpenFileDialog d = new OpenFileDialog { Filter = "AOT3 or Steam demo|AOT3.exe;AOT3_Demo.exe" })
+                if (d.ShowDialog(this) == DialogResult.OK)
+                {
+                    try { edition.SelectedIndex = Editions.IsDemo(d.FileName) ? 2 : 1; exeBox.Text = d.FileName; }
+                    catch (Exception ex) { ShowError(ex); }
+                }
         }
         void BrowseSave()
         {
@@ -429,22 +600,33 @@ namespace AOT3ColorEditor
         }
         bool ClosedGame()
         {
-            if (Process.GetProcessesByName("AOT3").Length == 0) return true;
-            MessageBox.Show(this, "Fully exit AOT3 before changing a save or archive. Save your character first.", "AOT3 is running");
+            if (Process.GetProcessesByName("AOT3").Length == 0 && Process.GetProcessesByName("AOT3_Demo").Length == 0) return true;
+            MessageBox.Show(this, "Save your character and close both editions before editing.", "AOT3 is running");
             return false;
         }
         void LoadFiles()
         {
             try
             {
-                if (arc != null) { arc.Dispose(); arc = null; }
-                keys = new GameKeys(exeBox.Text);
-                arc = new ArcPalette(ArcPath, keys);
-                save = new SaveDocument(saveBox.Text, keys);
+                InvalidateFiles();
+                Bytes.Require(edition.SelectedIndex > 0, "Select Full game or Steam demo first.");
+                string exe = exeBox.Text.Trim().Trim('"');
+                string file = saveBox.Text.Trim().Trim('"');
+                Bytes.Require(File.Exists(exe), "Browse to " + Editions.Folder(Demo) + ".exe.");
+                Bytes.Require(File.Exists(file), "Save your character, then browse to 00000021.bin.");
+                loadedSave = Path.GetFullPath(file);
+                exe = Path.GetFullPath(exe);
+                knownSaveFolder = Editions.CheckPair(exe, loadedSave, Demo);
+                loadedArc = Path.Combine(Path.GetDirectoryName(exe), "asset", "archive", "data3.arc");
+                keys = new GameKeys(exe);
+                arc = new ArcPalette(loadedArc, keys);
+                save = new SaveDocument(loadedSave, keys);
                 RefreshSwatches();
-                status.Text = "Loaded. Full hair colors: " + (arc.HairUnlocked ? "unlocked" : "locked") + ".";
+                set.Enabled = true;
+                unlock.Enabled = !arc.HairUnlocked;
+                status.Text = EditionName + " loaded. Full hair colors " + (arc.HairUnlocked ? "unlocked" : "locked") + ".";
             }
-            catch (Exception ex) { save = null; ShowError(ex); }
+            catch (Exception ex) { InvalidateFiles(); ShowError(ex); }
         }
         void RefreshSwatches()
         {
@@ -482,6 +664,8 @@ namespace AOT3ColorEditor
         }
         void SetColor()
         {
+            string backup = null;
+            bool writing = false;
             try
             {
                 if (save == null || arc == null) throw new InvalidOperationException("Load a save and the palettes first.");
@@ -495,48 +679,63 @@ namespace AOT3ColorEditor
                 if (match.Error > 12)
                     throw new InvalidOperationException("This exact color is not available in the picker. Closest: " + Colors.Hex(match.Actual));
                 int slot = swatchList.SelectedIndex;
-                if (Convert.ToBoolean(save.Swatches(iris)[slot]["isSetColor"]) &&
-                    MessageBox.Show(this, "Replace custom swatch " + (slot + 1) + "? The previous color remains in the automatic backup.",
-                        "Replace swatch", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+                bool replace = Convert.ToBoolean(save.Swatches(iris)[slot]["isSetColor"]);
+                if ((replace || !knownSaveFolder) &&
+                    MessageBox.Show(this, (replace ? "Replace" : "Set") + " " + EditionName + " swatch " + (slot + 1) +
+                        " with " + Colors.Hex(match.Actual) + "?\n\n" + loadedSave + "\n\nA backup will be created first.",
+                        "Confirm swatch", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+                if (!ClosedGame()) return;
+                writing = true;
+                Bytes.Require(Bytes.Sha(File.ReadAllBytes(loadedArc)) == arc.OriginalHash,
+                    "The palette changed. Load the save and palettes again.");
                 byte[] edited = save.WithColor(iris, slot, match);
-                string backup = SafeWrite.Install(saveBox.Text, edited, iris ? "iris" : "hair");
-                save = new SaveDocument(saveBox.Text, keys);
+                backup = SafeWrite.Install(loadedSave, edited, BackupLabel + (iris ? "iris" : "hair"), save.OriginalHash);
+                save = new SaveDocument(loadedSave, keys);
                 RefreshSwatches(); swatchList.SelectedIndex = slot;
-                status.Text = "Saved slot " + (slot + 1) + " as " + Colors.Hex(match.Actual) + ". Backup: " + backup;
+                status.Text = EditionName + " saved slot " + (slot + 1) + " as " + Colors.Hex(match.Actual) + ". Backup: " + backup;
                 if (match.Error > 0)
-                    MessageBox.Show(this, "The picker quantized your color to " + Colors.Hex(match.Actual) +
-                        ". The save was updated and backed up.", "Nearest available color");
+                    MessageBox.Show(this, "The closest available color was saved as " + Colors.Hex(match.Actual) +
+                        ".", "Nearest available color");
             }
             catch (Exception ex)
             {
-                try { if (keys != null && File.Exists(saveBox.Text)) { save = new SaveDocument(saveBox.Text, keys); RefreshSwatches(); } }
-                catch { }
-                ShowError(ex);
+                if (writing) InvalidateFiles();
+                ShowError(ex, backup);
             }
         }
         void PatchHair()
         {
+            string backup = null;
             try
             {
-                if (arc == null) throw new InvalidOperationException("Load AOT3.exe and its palettes first.");
+                if (arc == null || save == null) throw new InvalidOperationException("Load the save and palettes first.");
                 if (!ClosedGame()) return;
                 if (arc.HairUnlocked) { status.Text = "Full hair colors are already unlocked."; return; }
+                if (MessageBox.Show(this, "Unlock full hair colors for " + EditionName + "?\n\n" + loadedArc +
+                    "\n\nA backup will be created before the archive changes.", "Confirm hair palette",
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+                if (!ClosedGame()) return;
+                Bytes.Require(Bytes.Sha(File.ReadAllBytes(loadedSave)) == save.OriginalHash,
+                    "The save changed. Load the save and palettes again.");
                 byte[] edited = arc.PatchedHairArchive();
-                string backup = SafeWrite.Install(ArcPath, edited, "data3");
-                arc.Dispose(); arc = new ArcPalette(ArcPath, keys);
+                backup = SafeWrite.Install(loadedArc, edited, BackupLabel + "data3", arc.OriginalHash);
+                arc.Dispose(); arc = null; arc = new ArcPalette(loadedArc, keys);
                 Bytes.Require(arc.HairUnlocked, "Hair palette patch did not persist.");
+                unlock.Enabled = false;
                 RefreshSwatches();
-                status.Text = "Full hair colors unlocked. Archive backup: " + backup;
-                MessageBox.Show(this, "Full hair colors are unlocked. Restart AOT3 to use them. The on-screen gradient may still look warm, but vivid colors can be selected.",
+                status.Text = EditionName + " hair colors unlocked. Archive backup: " + backup;
+                MessageBox.Show(this, "Full hair colors are unlocked for " + EditionName +
+                    ". Select a custom color in the character editor. The gradient may still look warm.",
                     "Hair picker patched");
             }
-            catch (Exception ex) { ShowError(ex); }
+            catch (Exception ex) { InvalidateFiles(); ShowError(ex, backup); }
         }
-        void ShowError(Exception ex)
+        void ShowError(Exception ex, string backup = null)
         {
-            status.Text = "Error: " + ex.Message;
-            MessageBox.Show(this, ex.Message + "\n\nNo game file was intentionally changed after this error. If archive access was denied, run this tool as administrator for the one-time hair patch.",
-                "AOT3 Color Editor", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            string message = backup == null ? ex.Message :
+                "The change was saved, but the editor could not reload it.\n\n" + ex.Message + "\n\nBackup: " + backup;
+            status.Text = message;
+            MessageBox.Show(this, message, "AOT3 Color Editor", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
         protected override void OnFormClosed(FormClosedEventArgs e) { if (arc != null) arc.Dispose(); base.OnFormClosed(e); }
     }
