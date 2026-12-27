@@ -1,3 +1,7 @@
+#This mod is obsolete and should no longer be used. Please use this mod instead: Full Color Sliders - Hair and Eyes
+
+https://www.nexusmods.com/attackontitan3/mods/144
+
 # AOT3 Color Editor
 
 Choose custom hair, eyebrow and iris colors in **Attack on Titan 3** on Windows. The editor supports the **full Steam game (1.04.00)** and the **Steam demo**. Each save has 16 custom swatches shared by hair and eyebrows and 16 more for irises.
