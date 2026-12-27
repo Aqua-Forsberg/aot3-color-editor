@@ -1,4 +1,4 @@
-#This mod is obsolete and should no longer be used. Please use this mod instead: Full Color Sliders - Hair and Eyes
+# This mod is obsolete and should no longer be used. Please use this mod instead: Full Color Sliders - Hair and Eyes
 
 https://www.nexusmods.com/attackontitan3/mods/144
 
